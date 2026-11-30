@@ -70,10 +70,10 @@ struct SX1276Rx : public SX1276 {
   // runs at 434 MHz. Must be done in FSK standby; ImageCalStart self-clears,
   // so write it raw instead of SPIsetRegValue (which verifies the write).
   void imageCalibrate() {
-    uint8_t v = (uint8_t)mod->SPIreadRegister(RADIOLIB_SX127X_REG_IMAGE_CAL);
-    mod->SPIwriteRegister(RADIOLIB_SX127X_REG_IMAGE_CAL, v | RADIOLIB_SX127X_IMAGE_CAL_START);
+    uint8_t v = (uint8_t)getMod()->SPIreadRegister(RADIOLIB_SX127X_REG_IMAGE_CAL);
+    getMod()->SPIwriteRegister(RADIOLIB_SX127X_REG_IMAGE_CAL, v | RADIOLIB_SX127X_IMAGE_CAL_START);
     uint32_t t0 = millis();
-    while ((mod->SPIreadRegister(RADIOLIB_SX127X_REG_IMAGE_CAL) & 0x20) && millis() - t0 < 50) delay(1);
+    while ((getMod()->SPIreadRegister(RADIOLIB_SX127X_REG_IMAGE_CAL) & 0x20) && millis() - t0 < 50) delay(1);
   }
 };
 static SX1276Rx radio = new Module(SX_NSS, SX_DIO0, SX_RST, SX_DIO1);

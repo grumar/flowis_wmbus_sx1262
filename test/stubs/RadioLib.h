@@ -90,7 +90,7 @@ class SX1276 {
     }
   } stubMod;
  protected:
-  StubMod *mod = &stubMod;
+  StubMod *getMod() { return &stubMod; }
  public:
   SX1276(Module *) {}
   int16_t beginFSK(float f = 434.0, float br = 4.8, float dev = 5.0, float bw = 125.0, int8_t = 10,
