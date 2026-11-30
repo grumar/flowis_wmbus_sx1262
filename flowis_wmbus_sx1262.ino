@@ -25,6 +25,10 @@
 // Hardware: Wio-SX1262 plugs onto the XIAO ESP32-S3 via the B2B connector.
 // Pins (NSS 41 / DIO1 39 / RST 42 / BUSY 40, SPI 7/8/9) are set in
 // wmbus_sx1262.cpp. Just fit an 868 MHz antenna.
+//
+// LilyGO TTGO LoRa32 V2.1 (T3 v1.6/1.6.1, SX1276): select board "TTGO
+// LoRa32-OLED", Revision "TTGO LoRa32 V2.1 (1.6.1)" — the SX1276 radio layer
+// is picked automatically (FLOWIS+ only). See PORTING-LILYGO.md.
 // ---------------------------------------------------------------------------
 
 #include <FS.h>
@@ -41,10 +45,16 @@
 
 #include "wmbus_sx1262.h"
 
+#if WMBUS_RADIO_SX1276
+#define DEVICE_NAME  "Flowis (SX1276)"
+#define HOSTNAME     "flowis-sx1276"
+#define FW_VERSION   "1.0.0-sx1276"
+#else
 #define DEVICE_NAME  "Flowis wM-Bus (SX1262)"
 #define HOSTNAME     "flowis-sx1262"
-#define CONFIG_FILE  "/config.json"
 #define FW_VERSION   "1.0.0-sx1262"
+#endif
+#define CONFIG_FILE  "/config.json"
 
 const unsigned long MQTT_RETRY_MS = 5000UL;
 const int           TELEGRAM_LOG_SIZE = 10;
@@ -160,8 +170,14 @@ String mfctToString(const uint8_t *m) {
   return String(s);
 }
 
+#if WMBUS_HAS_WMBUS
 bool autoMode() { return strcmp(radioMode, "flowis") && strcmp(radioMode, "wmbus"); }
 uint8_t fixedProfile() { return strcmp(radioMode, "wmbus") ? RADIO_FLOWIS : RADIO_WMBUS; }
+#else
+// SX1276: FLOWIS+ only — whatever the saved mode says.
+bool autoMode() { return false; }
+uint8_t fixedProfile() { return RADIO_FLOWIS; }
+#endif
 
 // OTA only with a password: without one anyone on the LAN could flash firmware.
 // The partition table (default_8MB: app0/app1 3.3 MB each) already has room.
@@ -451,7 +467,7 @@ void handleRoot() {
   p += F("<!doctype html><html lang='pl'><head><meta charset='utf-8'>"
          "<meta name='viewport' content='width=device-width,initial-scale=1'>"
          "<meta http-equiv='refresh' content='15'>"
-         "<title>Flowis wM-Bus (SX1262)</title><style>"
+         "<title>" DEVICE_NAME "</title><style>"
          "body{font-family:system-ui,Arial,sans-serif;margin:0;background:#0f172a;color:#e2e8f0}"
          ".w{max-width:900px;margin:0 auto;padding:16px}"
          "h1{font-size:1.3rem}h2{font-size:1.05rem;margin-top:1.5rem;color:#93c5fd}"
@@ -465,12 +481,12 @@ void handleRoot() {
          "button{background:#2563eb;color:#fff;border:0;border-radius:6px;padding:10px 16px;"
          "cursor:pointer;margin-top:8px}.muted{color:#94a3b8}.ok{color:#4ade80}.bad{color:#f87171}"
          "</style></head><body><div class='w'>");
-  p += F("<h1>Flowis wM-Bus (SX1262) &rarr; Home Assistant</h1>");
+  p += F("<h1>" DEVICE_NAME " &rarr; Home Assistant</h1>");
 
   p += F("<div class='card'><h2 style='margin-top:0'>Status</h2><table>");
   p += "<tr><td>WiFi</td><td>" + WiFi.SSID() + " (" + WiFi.localIP().toString() +
        ", " + String(WiFi.RSSI()) + " dBm)</td></tr>";
-  p += "<tr><td>Radio SX1262</td><td>" +
+  p += "<tr><td>Radio " WMBUS_RADIO_NAME " <span class='muted'>(" WMBUS_BOARD_NAME ")</span></td><td>" +
        String(radioOk ? "<span class='ok'>OK</span>" : "<span class='bad'>błąd init</span>") + "</td></tr>";
   p += "<tr><td>Profil radia</td><td>" + String(wmbusProfileName(wmbusProfile())) + " <span class='muted'>(" +
        (autoMode() ? (autoLocked ? String("auto — znaleziono licznik, zablokowany")
@@ -533,9 +549,13 @@ void handleRoot() {
   p += inputRow("Numer licznika (puste = nic nie publikuj do HA)", "meter", meterIdStr, "text");
   p += inputRow("Klucz AES (32 znaki hex; tylko szyfrowany wM-Bus)", "key", aesKeyStr, "text");
   p += "<label>Tryb radia<select name='radio'>";
+#if WMBUS_HAS_WMBUS
   const char *modes[][2] = {{"auto", "auto — przełączaj FLOWIS+ / wM-Bus (gdy nie wiesz)"},
-                            {"flowis", "FLOWIS+ 868,00 MHz (nakładki 2401–2405, bez szyfrowania)"},
+                            {"flowis", "FLOWIS+ 868,00 MHz (nakładki 2401–2406, bez szyfrowania)"},
                             {"wmbus", "wM-Bus T1/C1 868,95 MHz (nowsze moduły OMS, szyfrowane)"}};
+#else
+  const char *modes[][2] = {{"flowis", "FLOWIS+ 868,00 MHz (SX1276: jedyny dostępny profil)"}};
+#endif
   for (auto &m : modes)
     p += "<option value='" + String(m[0]) + "'" + (strcmp(radioMode, m[0]) ? "" : " selected") +
          ">" + m[1] + "</option>";
@@ -657,7 +677,7 @@ void handleRestart() { server.send(200, "text/html", "Restart..."); delay(300); 
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println(F("\nFlowis wM-Bus (SX1262) boot"));
+  Serial.println(F("\n" DEVICE_NAME " boot"));
 
   loadConfig();
   applyCrypto();
@@ -707,7 +727,7 @@ void setup() {
 
   radioOk = wmbusBegin(fixedProfile());   // auto starts on FLOWIS+
   lastHop = millis();
-  if (!radioOk) Serial.println(F("WARNING: SX1262 init nieudany — sprawdź moduł/antenę"));
+  if (!radioOk) Serial.println(F("WARNING: " WMBUS_RADIO_NAME " init nieudany — sprawdź moduł/antenę"));
 
   server.on("/", handleRoot);
   server.on("/meters", handleMeters);
@@ -733,7 +753,7 @@ void loop() {
   if (!radioOk) {
     if (millis() - lastRadioCheck > 3000) {
       lastRadioCheck = millis();
-      Serial.println(F("SX1262 nie działa — ponawiam init"));
+      Serial.println(F(WMBUS_RADIO_NAME " nie działa — ponawiam init"));
       radioOk = wmbusBegin(fixedProfile());
     }
     return;

@@ -1,0 +1,63 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: SX1262 build (test.cpp)
+        working-directory: test
+        run: |
+          g++ -std=c++17 -I stubs -Wall test.cpp -o /tmp/wmbus_test -lcrypto
+          /tmp/wmbus_test
+      - name: SX1276 build (test_sx1276.cpp)
+        working-directory: test
+        run: |
+          g++ -std=c++17 -I stubs -Wall test_sx1276.cpp -o /tmp/sx1276_test -lcrypto
+          /tmp/sx1276_test
+
+  firmware:
+    needs: host-tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: lilygo-lora32-v21-sx1276
+            fqbn: esp32:esp32:ttgo-lora32:Revision=TTGO_LoRa32_v21new
+          - name: xiao-esp32s3-sx1262
+            fqbn: esp32:esp32:XIAO_ESP32S3
+    steps:
+      # Arduino requires the sketch folder to be named like the .ino file.
+      - uses: actions/checkout@v4
+        with:
+          path: flowis_wmbus_sx1262
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 core and libraries
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.10
+          arduino-cli lib install "RadioLib@7.7.1" WiFiManager PubSubClient ArduinoJson Crypto
+
+      - name: Compile
+        run: |
+          arduino-cli compile --fqbn "${{ matrix.fqbn }}" --warnings default \
+            --export-binaries --output-dir out flowis_wmbus_sx1262
+          ls -l out
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            out/*.bin
+          if-no-files-found: error
