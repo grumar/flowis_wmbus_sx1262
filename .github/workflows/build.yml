@@ -28,10 +28,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # 4 MB flash: the default OTA layout (2 x 1.25 MB) is too small for
+          # this sketch (~1.36 MB), so use "Minimal SPIFFS": 2 x 1.9 MB app
+          # with OTA + 128 kB for LittleFS (config.json only).
           - name: lilygo-lora32-v21-sx1276
             fqbn: esp32:esp32:ttgo-lora32:Revision=TTGO_LoRa32_v21new
+            props: --build-property build.partitions=min_spiffs --build-property upload.maximum_size=1966080
           - name: xiao-esp32s3-sx1262
             fqbn: esp32:esp32:XIAO_ESP32S3
+            props: ""
     steps:
       # Arduino requires the sketch folder to be named like the .ino file.
       - uses: actions/checkout@v4
@@ -50,7 +55,7 @@ jobs:
 
       - name: Compile
         run: |
-          arduino-cli compile --fqbn "${{ matrix.fqbn }}" --warnings default \
+          arduino-cli compile --fqbn "${{ matrix.fqbn }}" ${{ matrix.props }} --warnings default \
             --export-binaries --output-dir out flowis_wmbus_sx1262
           ls -l out
 

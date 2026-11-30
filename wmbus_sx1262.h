@@ -23,7 +23,10 @@
 //  (1.6.1)" (ARDUINO_TTGO_LoRa32_v21new), or force it with
 //  -DFLOWIS_RADIO_SX1276. The SX1276 FSK FIFO is 64 bytes, so only the
 //  FLOWIS+ profile is available there (a wM-Bus T1 capture needs 255 bytes).
+//  Building for "ESP32 Dev Module" instead (to get the "Minimal SPIFFS"
+//  partition menu in Arduino IDE)? Uncomment the next line.
 // ---------------------------------------------------------------------------
+// #define FLOWIS_RADIO_SX1276
 #if defined(FLOWIS_RADIO_SX1276) || defined(ARDUINO_TTGO_LoRa32_v21new)
 #define WMBUS_RADIO_SX1276 1
 #define WMBUS_HAS_WMBUS    0

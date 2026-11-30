@@ -91,11 +91,38 @@ płytki (esp32 3.3.10, RadioLib 7.7.1). Binarki są w artefaktach runu.
      (w Windows port `COMx`).
 4. Jeśli nie chce się połączyć, przytrzymaj BOOT (IO0) podczas podłączania USB.
 
+### Partycje: dlaczego „Minimal SPIFFS”
+
+ESP32 na LilyGO ma 4 MB flash. Domyślny układ z OTA daje 2 × 1,25 MB (1 310 720 B) na aplikację,
+a szkic zajmuje **1 363 238 B (104 %)**. Większość tego to WiFi, WebServer, HTTPClient z TLS dla NTFY,
+ArduinoOTA i WiFiManager. Build z CI używa więc układu **min_spiffs**:
+
+| partycja | rozmiar | po co |
+|---|---|---|
+| app0 / app1 | 2 × 1 920 kB | aplikacja + OTA (zapas ~560 kB) |
+| spiffs (LittleFS) | 128 kB | `config.json` (kilkaset bajtów) |
+| nvs / otadata / coredump | 20 / 8 / 64 kB | bez zmian |
+
+Plik `merged.bin` zawiera już tę tablicę partycji. Przy pierwszym starcie LittleFS sam się sformatuje
+(`LittleFS.begin(true)`).
+
 ### Z Arduino IDE
 
-- Płytka: **esp32 → TTGO LoRa32-OLED**, Revision: **TTGO LoRa32 V2.1 (1.6.1)**.
-- Biblioteki: RadioLib, WiFiManager, PubSubClient, ArduinoJson v7, Crypto.
-- Kolejne wgrania przez OTA, tak jak w README (hasło OTA w web UI, port `flowis-sx1276 at <ip>`).
+Płytka „TTGO LoRa32-OLED” nie ma w IDE menu partycji, dlatego są dwie drogi:
+
+- **arduino-cli** (najprościej, dokładnie jak CI):
+  ```
+  arduino-cli compile --fqbn esp32:esp32:ttgo-lora32:Revision=TTGO_LoRa32_v21new \
+    --build-property build.partitions=min_spiffs --build-property upload.maximum_size=1966080 \
+    --upload -p /dev/ttyACM0 flowis_wmbus_sx1262
+  ```
+- **Arduino IDE**: płytka **ESP32 Dev Module**, Partition Scheme **Minimal SPIFFS (1.9MB APP with OTA)**,
+  i w `wmbus_sx1262.h` odkomentuj `#define FLOWIS_RADIO_SX1276`. Piny SX1276 są wpisane w kodzie,
+  więc wariant płytki nie ma znaczenia.
+
+Biblioteki: RadioLib 7.7.1, WiFiManager, PubSubClient, ArduinoJson v7, Crypto. Kolejne wgrania przez OTA,
+tak jak w README (hasło OTA w web UI, port `flowis-sx1276 at <ip>`). Przez OTA wgrywaj obraz zbudowany
+z tym samym układem partycji.
 
 ## 6. Pierwsze uruchomienie
 
