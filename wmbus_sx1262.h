@@ -88,7 +88,19 @@ struct WmbusValues {
   bool    hasTarget;  double targetM3;
   bool    hasTemp;    double flowTempC;
   bool    hasFlow;    double flowM3h;
+
+  // FLOWIS+ only (rtl_433 flowis.c, incl. PR #3785):
+  //  type 1: status (= alarm b[15]) is valid, plus backflow b[14] and the
+  //          meter's own clock (bit-packed b[7..10], local time, no zone);
+  //  type 2: seven monthly consumptions, [0] = current calendar month,
+  //          [1..6] = previous months, newest first. No total, no alarm.
+  bool    hasStatus;                          // false for FLOWIS+ type 2
+  bool    hasBackflow; uint8_t backflow;
+  bool    hasDeviceTime; char deviceTime[20]; // "YYYY-MM-DDTHH:MM:SS"
+  bool    hasMonthly; double monthlyM3[7];
 };
+
+#define FLOWIS_MONTHS 7
 
 // Initialise the SX1262 and start RX on the given RadioProfile.
 bool wmbusBegin(uint8_t profile);

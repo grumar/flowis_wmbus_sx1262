@@ -61,8 +61,8 @@ Dekoder ramki, MQTT discovery, web UI, `/meters`, NTFY i OTA pozostały takie sa
 
 ## 4. Testy
 
-- `test/test.cpp`: oryginalny test SX1262, 57/57.
-- `test/test_sx1276.cpp`: nowy test, 35/35. Sprawdza konfigurację radia (100 kbps, 50 kHz, 868,00 MHz,
+- `test/test.cpp`: oryginalny test SX1262 (68/68 po dodaniu testów FLOWIS z `flowis_extra_tests.h`).
+- `test/test_sx1276.cpp`: nowy test, 47/47. Sprawdza konfigurację radia (100 kbps, 50 kHz, 868,00 MHz,
   RxBw/AFC 166,7, sync, 64 B, CRC off, kalibracja obrazu po `setFrequency`), mapowanie DIO0/DIO2,
   przerwanie GPIO32 i zadanie RSSI, prawdziwe ramki z rtl_433 #2317, Twój numer 240603972,
   RSSI z chwili syncu wraz z fallbackiem oraz 5000 przechwyceń szumu (żadne nie zostało przyjęte).
@@ -130,7 +130,22 @@ z tym samym układem partycji.
 2. Serial 115200: oczekiwane `SX1276 ready: FLOWIS+ 868.00 MHz`, potem
    `RX OK [FLOWIS] serial=240603972 …` i `total = … m3`.
 3. Web UI `http://<ip>/meters`: wszystkie słyszane liczniki z RSSI. Przyda się do ustawienia anteny.
-4. W HA pojawi się urządzenie „Flowis (SX1276)” z encjami `total_m3`, `meter_status` i `rssi`.
+4. W HA pojawi się urządzenie „Flowis (SX1276)” z encjami:
+
+| encja | z ramki | uwagi |
+|---|---|---|
+| `total_m3` | typ 1, `b[11..13]` w litrach | `total_increasing`, nadaje się do panelu Energia |
+| `meter_status` | typ 1, alarm `b[15]` | diagnostyczna; ramka typu 2 jej nie nadpisuje |
+| `backflow` (binary_sensor) | typ 1, `b[14]` | `problem`: ON, gdy ≠ 0; surowa wartość w atrybucie `raw` |
+| `device_time` | typ 1, `b[7..10]` (bitowo) | zegar nakładki, czas lokalny bez strefy, dlatego tekst |
+| `consumption_month_0_m3` | typ 2, `b[6..7]` | bieżący miesiąc; `total_increasing` (zero na początku miesiąca HA potraktuje jako reset) |
+| `consumption_month_1…6_m3` | typ 2, `b[8..19]` | poprzednie miesiące, od najnowszego |
+| `rssi` | — | diagnostyczna |
+
+Dekodowanie typu 2 pochodzi z rtl_433 PR #3785 (zmergowany 28.11.2026). Wartości to `uint16` LE w litrach,
+więc pojedynczy miesiąc mieści do 65,535 m³. Ramka nie ma daty: indeks 0 to „bieżący miesiąc” według
+zegara nakładki (stąd przydaje się `device_time`). Ramki typu 1 i 2 przychodzą na przemian, więc encje
+miesięczne pojawią się po pierwszej ramce typu 2.
 
 ## 7. Gdy nic nie przychodzi
 

@@ -384,18 +384,53 @@ bool wmbusDecode(const WmbusPacket &pkt, const uint8_t key[16], bool keySet,
   memset(&out, 0, sizeof(out));
 
   if (pkt.mode == WMBUS_MODE_FLOWIS) {
-    // rtl_433 flowis.c (b[0] = L): only message type 1 carries the reading.
-    // Volume = 24-bit little-endian litres at b[11..13]; b[14] backflow,
-    // b[15] alarm. Not encrypted, so no key is needed.
+    // rtl_433 flowis.c (b[0] = L, payload b[1..L], CRC after it). Not
+    // encrypted, so no key is needed. Minimum L per type as in rtl_433:
+    // 15 for type 1 (so b[14]/b[15] are payload, not CRC), 19 for type 2.
     const uint8_t *b = pkt.telegram;
-    if (pkt.len < 16 || b[1] != 1) return false;
+    if (pkt.len < 3) return false;
+    int L = b[0];
+    if (pkt.len < L + 3) return false;
     out.ci = b[1];
-    out.totalM3 = (b[11] | (b[12] << 8) | ((uint32_t)b[13] << 16)) / 1000.0;
-    out.hasVolume = true;
-    out.status = b[15];
-    return true;
+
+    if (b[1] == 1) {
+      if (L < 15) return false;
+      // Volume = 24-bit little-endian litres at b[11..13].
+      out.totalM3 = (b[11] | (b[12] << 8) | ((uint32_t)b[13] << 16)) / 1000.0;
+      out.hasVolume = true;
+      out.status = b[15];
+      out.hasStatus = true;
+      out.backflow = b[14];
+      out.hasBackflow = true;
+      // Meter clock, bit-packed (rtl_433): b[7..10].
+      int year = b[10] >> 2;
+      int mon  = (b[9] >> 6) | ((b[10] & 3) << 2);
+      int day  = (b[9] & 0x3E) >> 1;
+      int hour = (b[8] >> 4) | ((b[9] & 1) << 4);
+      int min  = ((b[8] & 0x0F) << 2) | ((b[7] & 0xC0) >> 6);
+      int sec  = b[7] & 0x3F;
+      if (mon >= 1 && mon <= 12 && day >= 1 && day <= 31 && hour < 24 && min < 60 && sec < 60) {
+        snprintf(out.deviceTime, sizeof(out.deviceTime), "%04d-%02d-%02dT%02d:%02d:%02d",
+                 2000 + year, mon, day, hour, min, sec);
+        out.hasDeviceTime = true;
+      }
+      return true;
+    }
+
+    if (b[1] == 2) {
+      if (L < 19) return false;
+      // Seven little-endian uint16 litres at b[6], b[8] .. b[18] (PR #3785).
+      for (int m = 0; m < FLOWIS_MONTHS; m++) {
+        int o = 6 + 2 * m;
+        out.monthlyM3[m] = (b[o] | (b[o + 1] << 8)) / 1000.0;
+      }
+      out.hasMonthly = true;
+      return true;
+    }
+    return false;   // unknown message type
   }
 
+  out.hasStatus = true;   // wM-Bus: published as before (0 without a TPL header)
   const uint8_t *f = pkt.telegram;
   int len = pkt.len;
   if (len < 11) return false;

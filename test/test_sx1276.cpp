@@ -38,6 +38,8 @@ static WmbusPollResult feed(const Bytes &capture, size_t total, WmbusPacket &pkt
   return wmbusPoll(pkt);
 }
 
+#include "flowis_extra_tests.h"
+
 static int idx(const char *name, bool last = false) {
   int r = -1;
   for (int i = 0; i < (int)radiostub::calls.size(); i++)
@@ -97,6 +99,11 @@ int main() {
     bool okShape = pkt.mode == WMBUS_MODE_FLOWIS && pkt.len == (int)f.size() && pkt.serial == c.id;
     check(okShape && (r == WMBUS_OK) == c.good, c.name,
           "result=" + std::to_string(r) + " serial=" + std::to_string(pkt.serial));
+    if (c.good && c.m3 < 0) {
+      WmbusValues v;
+      check(wmbusDecode(pkt, (const uint8_t *)"0123456789abcdef", false, v) && v.hasMonthly,
+            std::string(c.name) + ": monthly decoded");
+    }
     if (c.good && c.m3 >= 0) {
       WmbusValues v;
       bool d = wmbusDecode(pkt, (const uint8_t *)"0123456789abcdef", false, v);
@@ -115,6 +122,16 @@ int main() {
     check(r == WMBUS_OK && pkt.serial == 240603972u, "meter id 240603972 decoded from LE bytes 44 53 57 0E",
           std::to_string(pkt.serial));
   }
+
+  {  // type 1 extras on a real capture
+    WmbusPacket pkt;
+    feed(hex("1201b64f510e81c374605cef000000450000a55ff7"), 64, pkt, 0x00);
+    WmbusValues v;
+    wmbusDecode(pkt, (const uint8_t *)"0123456789abcdef", false, v);
+    check(v.status == 0x45 && v.hasBackflow && v.backflow == 0, "FLOWIS type 1 real: alarm 0x45, backflow 0");
+    check(v.hasDeviceTime && strcmp(v.deviceTime, "2023-01-16T07:19:03") == 0, "FLOWIS type 1 real: meter clock", v.deviceTime);
+  }
+  flowisExtraTests(feed);
 
   // ---- RSSI ---------------------------------------------------------------
   {
