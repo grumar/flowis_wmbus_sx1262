@@ -79,17 +79,24 @@ płytki (esp32 3.3.10, RadioLib 7.7.1). Binarki są w artefaktach runu.
 
 ## 5. Wgranie
 
-### Z binarki z CI (bez Arduino IDE)
+### Z gotowej binarki (bez Arduino IDE)
 
-1. Actions → ostatni run `build` → artefakt **`lilygo-lora32-v21-sx1276`** → rozpakuj.
-2. Użyj pliku **`flowis_wmbus_sx1262.ino.merged.bin`**: ma bootloader, tablicę partycji i aplikację
-   w jednym pliku.
+1. **Wydanie:** zakładka **Releases** → najnowsze `vX.Y.Z` → pliki `flowis-lilygo-sx1276-vX.Y.Z.*`.
+   **Build testowy z brancha:** Actions → run → artefakt `flowis-lilygo-sx1276-X.Y.Z-g<sha>`.
+   Wersja w nazwie pliku to ta sama, którą płytka pokaże w logu, web UI i HA (zob. RELEASING.md).
+2. **`….merged.bin`** zawiera bootloader, tablicę partycji i aplikację w jednym pliku. Jeśli zapis
+   przez WebSerial sprawia problemy, wgraj trzy osobne pliki (o tym niżej).
 3. Wgraj od adresu **0x0**:
    - przeglądarka (Chrome/Edge): https://espressif.github.io/esptool-js/ → Connect → Flash Address `0x0`
      → wybierz plik → Program;
    - albo `esptool.py --chip esp32 --port /dev/ttyACM0 write_flash 0x0 flowis_wmbus_sx1262.ino.merged.bin`
      (w Windows port `COMx`).
 4. Jeśli nie chce się połączyć, przytrzymaj BOOT (IO0) podczas podłączania USB.
+5. **Mostek CH9102 (USB `1a86:55d4`, jest na T3 V1.6.1)** potrafi zgubić dane przy 921 600 bodów
+   (objaw: `Failed to leave compressed flash mode … status 196` = 0xC4). Wtedy ustaw **115200**,
+   zrób **Erase Flash** i wgraj trzy pliki: `….bootloader.bin` → `0x1000`, `….partitions.bin` → `0x8000`,
+   `….app.bin` → `0x10000`.
+6. **Aktualizacja przez OTA:** plik `….app.bin`.
 
 ### Partycje: dlaczego „Minimal SPIFFS”
 

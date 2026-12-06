@@ -44,15 +44,14 @@
 #include <ArduinoJson.h>
 
 #include "wmbus_sx1262.h"
+#include "version.h"   // FW_VERSION — bump only there, see CHANGELOG.md
 
 #if WMBUS_RADIO_SX1276
 #define DEVICE_NAME  "Flowis (SX1276)"
 #define HOSTNAME     "flowis-sx1276"
-#define FW_VERSION   "1.1.0-sx1276"
 #else
 #define DEVICE_NAME  "Flowis wM-Bus (SX1262)"
 #define HOSTNAME     "flowis-sx1262"
-#define FW_VERSION   "1.0.0-sx1262"
 #endif
 #define CONFIG_FILE  "/config.json"
 
@@ -753,7 +752,7 @@ void handleRestart() { server.send(200, "text/html", "Restart..."); delay(300); 
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println(F("\n" DEVICE_NAME " boot"));
+  Serial.println(F("\n" DEVICE_NAME " " FW_VERSION " boot (built " __DATE__ " " __TIME__ ")"));
 
   loadConfig();
   applyCrypto();

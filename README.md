@@ -2,7 +2,8 @@
 
 > **Fork: dodatkowo LilyGO TTGO LoRa32 V2.1 (SX1276), tylko FLOWIS+.** Płytka wybiera się
 > automatycznie po buildzie dla „TTGO LoRa32-OLED / V2.1 (1.6.1)”. Ustalenia, różnice, testy i instrukcja
-> wgrania gotowej binarki z GitHub Actions: **[PORTING-LILYGO.md](PORTING-LILYGO.md)**.
+> wgrania gotowej binarki: **[PORTING-LILYGO.md](PORTING-LILYGO.md)**. Zmiany: **[CHANGELOG.md](CHANGELOG.md)**,
+> binarki wydań: **Releases**, branche i wydawanie wersji: **[RELEASING.md](RELEASING.md)**.
 
 Szkic Arduino IDE dla **Seeed XIAO ESP32-S3 + Wio-SX1262** (RadioLib, tryb FSK), który
 odbiera odczyty wodomierzy **Apator FLOWIS** i wystawia je do Home Assistanta przez MQTT
