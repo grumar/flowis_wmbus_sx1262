@@ -25,6 +25,10 @@
 // Hardware: Wio-SX1262 plugs onto the XIAO ESP32-S3 via the B2B connector.
 // Pins (NSS 41 / DIO1 39 / RST 42 / BUSY 40, SPI 7/8/9) are set in
 // wmbus_sx1262.cpp. Just fit an 868 MHz antenna.
+//
+// LilyGO TTGO LoRa32 V2.1 (T3 v1.6/1.6.1, SX1276): select board "TTGO
+// LoRa32-OLED", Revision "TTGO LoRa32 V2.1 (1.6.1)" — the SX1276 radio layer
+// is picked automatically (FLOWIS+ only). See PORTING-LILYGO.md.
 // ---------------------------------------------------------------------------
 
 #include <FS.h>
@@ -40,11 +44,16 @@
 #include <ArduinoJson.h>
 
 #include "wmbus_sx1262.h"
+#include "version.h"   // FW_VERSION — bump only there, see CHANGELOG.md
 
+#if WMBUS_RADIO_SX1276
+#define DEVICE_NAME  "Flowis (SX1276)"
+#define HOSTNAME     "flowis-sx1276"
+#else
 #define DEVICE_NAME  "Flowis wM-Bus (SX1262)"
 #define HOSTNAME     "flowis-sx1262"
+#endif
 #define CONFIG_FILE  "/config.json"
-#define FW_VERSION   "1.0.0-sx1262"
 
 const unsigned long MQTT_RETRY_MS = 5000UL;
 const int           TELEGRAM_LOG_SIZE = 10;
@@ -87,7 +96,9 @@ bool          autoLocked = false;   // auto found the configured meter; stop hop
 
 // ---- HA discovery state ----
 bool discTotal = false, discTarget = false, discTemp = false,
-     discFlow = false, discRssi = false, discStatus = false;
+     discFlow = false, discRssi = false, discStatus = false,
+     discBackflow = false, discDevTime = false;
+bool discMonth[FLOWIS_MONTHS] = {};
 
 // ---- telegram ring buffer ----
 struct LogEntry {
@@ -160,8 +171,14 @@ String mfctToString(const uint8_t *m) {
   return String(s);
 }
 
+#if WMBUS_HAS_WMBUS
 bool autoMode() { return strcmp(radioMode, "flowis") && strcmp(radioMode, "wmbus"); }
 uint8_t fixedProfile() { return strcmp(radioMode, "wmbus") ? RADIO_FLOWIS : RADIO_WMBUS; }
+#else
+// SX1276: FLOWIS+ only — whatever the saved mode says.
+bool autoMode() { return false; }
+uint8_t fixedProfile() { return RADIO_FLOWIS; }
+#endif
 
 // OTA only with a password: without one anyone on the LAN could flash firmware.
 // The partition table (default_8MB: app0/app1 3.3 MB each) already has room.
@@ -263,6 +280,26 @@ void publishDiscovery(const char *key, const char *name, const char *devClass,
   mqtt.publish(topic.c_str(), cfg.c_str(), true);
 }
 
+// Binary sensor: state "ON"/"OFF" on stateTopic(key), extra JSON attributes
+// on stateTopic(key + "_attr").
+void publishBinaryDiscovery(const char *key, const char *name, const char *devClass,
+                            const char *icon, bool diagnostic) {
+  String cfg = String("{\"name\":\"") + name + "\",";
+  cfg += "\"state_topic\":\"" + stateTopic(key) + "\",";
+  cfg += "\"json_attributes_topic\":\"" + stateTopic((String(key) + "_attr").c_str()) + "\",";
+  cfg += "\"unique_id\":\"" + String(mqttPrefix) + "_" + key + "\",";
+  cfg += "\"payload_on\":\"ON\",\"payload_off\":\"OFF\",";
+  if (devClass && devClass[0]) cfg += "\"device_class\":\"" + String(devClass) + "\",";
+  if (icon && icon[0])         cfg += "\"icon\":\"" + String(icon) + "\",";
+  if (diagnostic)              cfg += "\"entity_category\":\"diagnostic\",";
+  cfg += "\"availability_topic\":\"" + stateTopic("status") + "\",";
+  cfg += "\"payload_available\":\"online\",\"payload_not_available\":\"offline\",";
+  cfg += "\"device\":" + deviceInfoJson() + "}";
+
+  String topic = String("homeassistant/binary_sensor/") + mqttPrefix + "_" + key + "/config";
+  mqtt.publish(topic.c_str(), cfg.c_str(), true);
+}
+
 bool mqttConnect() {
   if (strlen(mqttServer) == 0) return false;
   mqtt.setBufferSize(1024);
@@ -326,14 +363,57 @@ void publishValues(const WmbusPacket &pkt, const WmbusValues &v) {
     mqtt.publish(stateTopic("flow").c_str(), String(v.flowM3h, 3).c_str(), true);
   }
 
-  if (!discStatus) {
-    publishDiscovery("meter_status", "Status licznika", "", "",
-                     "", "mdi:alert-circle-outline", -1, true);
-    discStatus = true;
+  // FLOWIS+ type 2 (monthly) frames carry no alarm byte: keep the last status.
+  if (v.hasStatus) {
+    if (!discStatus) {
+      publishDiscovery("meter_status", "Status licznika", "", "",
+                       "", "mdi:alert-circle-outline", -1, true);
+      discStatus = true;
+    }
+    char st[8];
+    snprintf(st, sizeof(st), "0x%02X", v.status);
+    mqtt.publish(stateTopic("meter_status").c_str(), st, true);
   }
-  char st[8];
-  snprintf(st, sizeof(st), "0x%02X", v.status);
-  mqtt.publish(stateTopic("meter_status").c_str(), st, true);
+
+  if (v.hasBackflow) {
+    if (!discBackflow) {
+      publishBinaryDiscovery("backflow", "Przepływ wsteczny", "problem", "mdi:swap-horizontal", false);
+      discBackflow = true;
+    }
+    mqtt.publish(stateTopic("backflow").c_str(), v.backflow ? "ON" : "OFF", true);
+    char attr[32];
+    snprintf(attr, sizeof(attr), "{\"raw\":%u}", v.backflow);
+    mqtt.publish(stateTopic("backflow_attr").c_str(), attr, true);
+  }
+
+  if (v.hasDeviceTime) {
+    if (!discDevTime) {
+      // Local meter clock without a zone, so plain text, not device_class timestamp.
+      publishDiscovery("device_time", "Zegar licznika", "", "", "", "mdi:clock-outline", -1, true);
+      discDevTime = true;
+    }
+    mqtt.publish(stateTopic("device_time").c_str(), v.deviceTime, true);
+  }
+
+  if (v.hasMonthly) {
+    static const char *const names[FLOWIS_MONTHS] = {
+        "Zużycie w bieżącym miesiącu", "Zużycie 1 miesiąc temu", "Zużycie 2 miesiące temu",
+        "Zużycie 3 miesiące temu", "Zużycie 4 miesiące temu", "Zużycie 5 miesięcy temu",
+        "Zużycie 6 miesięcy temu"};
+    for (int m = 0; m < FLOWIS_MONTHS; m++) {
+      char key[24];
+      snprintf(key, sizeof(key), "consumption_month_%d_m3", m);
+      if (!discMonth[m]) {
+        // Month 0 drops to zero when the meter starts a new month — exactly
+        // what total_increasing treats as a meter reset. Older months are
+        // fixed values, so no state_class (no long-term statistics).
+        publishDiscovery(key, names[m], "water", "m³", m == 0 ? "total_increasing" : "",
+                         m == 0 ? "mdi:water" : "mdi:calendar-month", 3, false);
+        discMonth[m] = true;
+      }
+      mqtt.publish(stateTopic(key).c_str(), String(v.monthlyM3[m], 3).c_str(), true);
+    }
+  }
 
   mqtt.publish(stateTopic("rssi").c_str(), String(pkt.rssiDbm).c_str(), true);
 }
@@ -405,11 +485,20 @@ void notifyNtfy(const WmbusPacket &pkt, const WmbusValues *v) {
   if (v && v->hasTarget) body += "Data rozlicz.: " + String(v->targetM3, 3) + " m3\n";
   if (v && v->hasTemp)   body += "Temperatura: " + String(v->flowTempC, 1) + " C\n";
   if (v && v->hasFlow)   body += "Przeplyw: " + String(v->flowM3h, 3) + " m3/h\n";
-  if (v) {
+  if (v && v->hasMonthly) {
+    body += "Zuzycie miesieczne (m3, od biezacego):";
+    for (int m = 0; m < FLOWIS_MONTHS; m++) body += (m ? " / " : " ") + String(v->monthlyM3[m], 3);
+    body += "\n";
+  }
+  if (v && v->hasBackflow) body += "Przeplyw wsteczny: " + String(v->backflow) + "\n";
+  if (v && v->hasDeviceTime) body += "Zegar licznika: " + String(v->deviceTime) + "\n";
+  if (v && v->hasStatus) {
     body += "Status: 0x" + String(v->status, HEX) +
             (flowis ? " (bez szyfrowania)" : v->decrypted ? " (odszyfrowany)" : " (nieodszyfrowany)") + "\n";
+  } else if (v) {
+    body += "Ramka miesieczna (typ 2)\n";
   } else {
-    body += flowis ? "Ramka bez odczytu (typ != 1)\n" : "Nieodszyfrowany (brak klucza AES)\n";
+    body += flowis ? "Ramka nieznanego typu\n" : "Nieodszyfrowany (brak klucza AES)\n";
   }
   body += "Telegram: " + bytesToHex(pkt.telegram, pkt.len);
 
@@ -451,7 +540,7 @@ void handleRoot() {
   p += F("<!doctype html><html lang='pl'><head><meta charset='utf-8'>"
          "<meta name='viewport' content='width=device-width,initial-scale=1'>"
          "<meta http-equiv='refresh' content='15'>"
-         "<title>Flowis wM-Bus (SX1262)</title><style>"
+         "<title>" DEVICE_NAME "</title><style>"
          "body{font-family:system-ui,Arial,sans-serif;margin:0;background:#0f172a;color:#e2e8f0}"
          ".w{max-width:900px;margin:0 auto;padding:16px}"
          "h1{font-size:1.3rem}h2{font-size:1.05rem;margin-top:1.5rem;color:#93c5fd}"
@@ -465,12 +554,12 @@ void handleRoot() {
          "button{background:#2563eb;color:#fff;border:0;border-radius:6px;padding:10px 16px;"
          "cursor:pointer;margin-top:8px}.muted{color:#94a3b8}.ok{color:#4ade80}.bad{color:#f87171}"
          "</style></head><body><div class='w'>");
-  p += F("<h1>Flowis wM-Bus (SX1262) &rarr; Home Assistant</h1>");
+  p += F("<h1>" DEVICE_NAME " &rarr; Home Assistant</h1>");
 
   p += F("<div class='card'><h2 style='margin-top:0'>Status</h2><table>");
   p += "<tr><td>WiFi</td><td>" + WiFi.SSID() + " (" + WiFi.localIP().toString() +
        ", " + String(WiFi.RSSI()) + " dBm)</td></tr>";
-  p += "<tr><td>Radio SX1262</td><td>" +
+  p += "<tr><td>Radio " WMBUS_RADIO_NAME " <span class='muted'>(" WMBUS_BOARD_NAME ")</span></td><td>" +
        String(radioOk ? "<span class='ok'>OK</span>" : "<span class='bad'>błąd init</span>") + "</td></tr>";
   p += "<tr><td>Profil radia</td><td>" + String(wmbusProfileName(wmbusProfile())) + " <span class='muted'>(" +
        (autoMode() ? (autoLocked ? String("auto — znaleziono licznik, zablokowany")
@@ -533,9 +622,13 @@ void handleRoot() {
   p += inputRow("Numer licznika (puste = nic nie publikuj do HA)", "meter", meterIdStr, "text");
   p += inputRow("Klucz AES (32 znaki hex; tylko szyfrowany wM-Bus)", "key", aesKeyStr, "text");
   p += "<label>Tryb radia<select name='radio'>";
+#if WMBUS_HAS_WMBUS
   const char *modes[][2] = {{"auto", "auto — przełączaj FLOWIS+ / wM-Bus (gdy nie wiesz)"},
-                            {"flowis", "FLOWIS+ 868,00 MHz (nakładki 2401–2405, bez szyfrowania)"},
+                            {"flowis", "FLOWIS+ 868,00 MHz (nakładki 2401–2406, bez szyfrowania)"},
                             {"wmbus", "wM-Bus T1/C1 868,95 MHz (nowsze moduły OMS, szyfrowane)"}};
+#else
+  const char *modes[][2] = {{"flowis", "FLOWIS+ 868,00 MHz (SX1276: jedyny dostępny profil)"}};
+#endif
   for (auto &m : modes)
     p += "<option value='" + String(m[0]) + "'" + (strcmp(radioMode, m[0]) ? "" : " selected") +
          ">" + m[1] + "</option>";
@@ -637,6 +730,8 @@ void handleSave() {
   applyCrypto();
   mqtt.disconnect();
   discTotal = discTarget = discTemp = discFlow = discRssi = discStatus = false;
+  discBackflow = discDevTime = false;
+  for (bool &d : discMonth) d = false;
   server.sendHeader("Location", "/");
   server.send(303);
 }
@@ -657,7 +752,7 @@ void handleRestart() { server.send(200, "text/html", "Restart..."); delay(300); 
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println(F("\nFlowis wM-Bus (SX1262) boot"));
+  Serial.println(F("\n" DEVICE_NAME " " FW_VERSION " boot (built " __DATE__ " " __TIME__ ")"));
 
   loadConfig();
   applyCrypto();
@@ -707,7 +802,7 @@ void setup() {
 
   radioOk = wmbusBegin(fixedProfile());   // auto starts on FLOWIS+
   lastHop = millis();
-  if (!radioOk) Serial.println(F("WARNING: SX1262 init nieudany — sprawdź moduł/antenę"));
+  if (!radioOk) Serial.println(F("WARNING: " WMBUS_RADIO_NAME " init nieudany — sprawdź moduł/antenę"));
 
   server.on("/", handleRoot);
   server.on("/meters", handleMeters);
@@ -733,7 +828,7 @@ void loop() {
   if (!radioOk) {
     if (millis() - lastRadioCheck > 3000) {
       lastRadioCheck = millis();
-      Serial.println(F("SX1262 nie działa — ponawiam init"));
+      Serial.println(F(WMBUS_RADIO_NAME " nie działa — ponawiam init"));
       radioOk = wmbusBegin(fixedProfile());
     }
     return;
@@ -789,6 +884,13 @@ void loop() {
     }
     if (decoded) {
       if (v.hasVolume) Serial.printf("  total = %.3f m3\n", v.totalM3);
+      if (v.hasDeviceTime) Serial.printf("  zegar licznika = %s, backflow = %u, alarm = 0x%02X\n",
+                                         v.deviceTime, v.backflow, v.status);
+      if (v.hasMonthly) {
+        Serial.print(F("  miesiace (m3, od biezacego):"));
+        for (int m = 0; m < FLOWIS_MONTHS; m++) Serial.printf(" %.3f", v.monthlyM3[m]);
+        Serial.println();
+      }
       publishValues(pkt, v);
     } else if (keySet) {
       Serial.println(F("  decode failed (zły klucz / nieobsługiwany tryb)"));

@@ -14,6 +14,31 @@
 
 #include <Arduino.h>
 
+// ---------------------------------------------------------------------------
+//  Board / radio selection
+//
+//  Default: Seeed XIAO ESP32-S3 + Wio-SX1262 (both profiles).
+//  LilyGO TTGO LoRa32 V2.1 (T3 v1.6 / v1.6.1, SX1276): picked automatically
+//  for the Arduino board "TTGO LoRa32-OLED", Revision "TTGO LoRa32 V2.1
+//  (1.6.1)" (ARDUINO_TTGO_LoRa32_v21new), or force it with
+//  -DFLOWIS_RADIO_SX1276. The SX1276 FSK FIFO is 64 bytes, so only the
+//  FLOWIS+ profile is available there (a wM-Bus T1 capture needs 255 bytes).
+//  Building for "ESP32 Dev Module" instead (to get the "Minimal SPIFFS"
+//  partition menu in Arduino IDE)? Uncomment the next line.
+// ---------------------------------------------------------------------------
+// #define FLOWIS_RADIO_SX1276
+#if defined(FLOWIS_RADIO_SX1276) || defined(ARDUINO_TTGO_LoRa32_v21new)
+#define WMBUS_RADIO_SX1276 1
+#define WMBUS_HAS_WMBUS    0
+#define WMBUS_RADIO_NAME   "SX1276"
+#define WMBUS_BOARD_NAME   "LilyGO LoRa32 V2.1"
+#else
+#define WMBUS_RADIO_SX1276 0
+#define WMBUS_HAS_WMBUS    1
+#define WMBUS_RADIO_NAME   "SX1262"
+#define WMBUS_BOARD_NAME   "XIAO ESP32-S3 + Wio-SX1262"
+#endif
+
 #define WMBUS_MAX_FRAME 256
 
 enum WmbusPollResult {
@@ -63,12 +88,25 @@ struct WmbusValues {
   bool    hasTarget;  double targetM3;
   bool    hasTemp;    double flowTempC;
   bool    hasFlow;    double flowM3h;
+
+  // FLOWIS+ only (rtl_433 flowis.c, incl. PR #3785):
+  //  type 1: status (= alarm b[15]) is valid, plus backflow b[14] and the
+  //          meter's own clock (bit-packed b[7..10], local time, no zone);
+  //  type 2: seven monthly consumptions, [0] = current calendar month,
+  //          [1..6] = previous months, newest first. No total, no alarm.
+  bool    hasStatus;                          // false for FLOWIS+ type 2
+  bool    hasBackflow; uint8_t backflow;
+  bool    hasDeviceTime; char deviceTime[20]; // "YYYY-MM-DDTHH:MM:SS"
+  bool    hasMonthly; double monthlyM3[7];
 };
+
+#define FLOWIS_MONTHS 7
 
 // Initialise the SX1262 and start RX on the given RadioProfile.
 bool wmbusBegin(uint8_t profile);
 
-// Switch the running receiver to another RadioProfile.
+// Switch the running receiver to another RadioProfile. On boards without the
+// wM-Bus profile (WMBUS_HAS_WMBUS == 0) RADIO_WMBUS is mapped to RADIO_FLOWIS.
 bool wmbusSetProfile(uint8_t profile);
 uint8_t wmbusProfile();
 const char *wmbusProfileName(uint8_t profile);

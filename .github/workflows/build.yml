@@ -1,0 +1,158 @@
+name: build
+
+# Branches/PRs: tests + firmware as run artifacts, version X.Y.Z+<radio>.g<sha>.
+# Tag vX.Y.Z:   same, without .g<sha>, after checking that the tag, version.h
+#               and CHANGELOG.md agree — then a GitHub Release with the binaries.
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*.*.*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      base: ${{ steps.v.outputs.base }}
+      release: ${{ steps.v.outputs.release }}
+      meta: ${{ steps.v.outputs.meta }}
+      label: ${{ steps.v.outputs.label }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Read and check version
+        run: |
+          base=$(sed -n 's/^#define FW_VERSION_BASE "\(.*\)"/\1/p' version.h)
+          [ -n "$base" ] || { echo "::error::FW_VERSION_BASE not found in version.h"; exit 1; }
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          sha=$(echo "${{ github.event.pull_request.head.sha || github.sha }}" | cut -c1-7)
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            [ "$tag" = "$base" ] || { echo "::error::tag v$tag != version.h $base"; exit 1; }
+            grep -q "^## \[$base\] - " CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## [$base] - <date>' section"; exit 1; }
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "meta=" >> "$GITHUB_OUTPUT"
+            echo "label=v$base" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "meta=g$sha" >> "$GITHUB_OUTPUT"
+            echo "label=$base-g$sha" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Version: $base (ref type: ${GITHUB_REF_TYPE})"
+
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: SX1262 build (test.cpp)
+        working-directory: test
+        run: |
+          g++ -std=c++17 -I stubs -Wall test.cpp -o /tmp/wmbus_test -lcrypto
+          /tmp/wmbus_test
+      - name: SX1276 build (test_sx1276.cpp)
+        working-directory: test
+        run: |
+          g++ -std=c++17 -I stubs -Wall test_sx1276.cpp -o /tmp/sx1276_test -lcrypto
+          /tmp/sx1276_test
+
+  firmware:
+    needs: [version, host-tests]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 4 MB flash: the default OTA layout (2 x 1.25 MB) is too small for
+          # this sketch (~1.36 MB), so use "Minimal SPIFFS": 2 x 1.9 MB app
+          # with OTA + 128 kB for LittleFS (config.json only).
+          - name: lilygo-sx1276
+            fqbn: esp32:esp32:ttgo-lora32:Revision=TTGO_LoRa32_v21new
+            props: --build-property build.partitions=min_spiffs --build-property upload.maximum_size=1966080
+          - name: xiao-sx1262
+            fqbn: esp32:esp32:XIAO_ESP32S3
+            props: ""
+    steps:
+      # Arduino requires the sketch folder to be named like the .ino file.
+      - uses: actions/checkout@v4
+        with:
+          path: flowis_wmbus_sx1262
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 core and libraries
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.10
+          arduino-cli lib install "RadioLib@7.7.1" WiFiManager PubSubClient ArduinoJson Crypto
+
+      - name: Compile
+        env:
+          META: ${{ needs.version.outputs.meta }}
+        run: |
+          flags=""
+          [ -n "$META" ] && flags="--build-property compiler.cpp.extra_flags=-DFW_BUILD_META=$META"
+          arduino-cli compile --fqbn "${{ matrix.fqbn }}" ${{ matrix.props }} $flags --warnings default \
+            --export-binaries --output-dir out flowis_wmbus_sx1262
+
+      - name: Name binaries
+        run: |
+          p="flowis-${{ matrix.name }}-${{ needs.version.outputs.label }}"
+          mkdir dist
+          cp out/flowis_wmbus_sx1262.ino.merged.bin     "dist/$p.merged.bin"
+          cp out/flowis_wmbus_sx1262.ino.bin            "dist/$p.app.bin"
+          cp out/flowis_wmbus_sx1262.ino.bootloader.bin "dist/$p.bootloader.bin"
+          cp out/flowis_wmbus_sx1262.ino.partitions.bin "dist/$p.partitions.bin"
+          (cd dist && sha256sum *.bin > "$p.sha256")
+          # the version string really is inside the image
+          want="${{ needs.version.outputs.base }}+"
+          got=$(strings "dist/$p.app.bin" | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+\+sx12(62|76)(\.g[0-9a-f]+)?' || true)
+          echo "Version in image: $got"
+          case "$got" in "$want"*) ;; *) echo "::error::image version '$got' != $want*"; exit 1;; esac
+          ls -l dist
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowis-${{ matrix.name }}-${{ needs.version.outputs.label }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: needs.version.outputs.release == 'true'
+    needs: [version, firmware]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release notes from CHANGELOG.md
+        run: |
+          v="${{ needs.version.outputs.base }}"
+          awk -v v="$v" '
+            $0 ~ "^## \\[" v "\\]" {on=1; next}
+            on && /^## \[/ {exit}
+            on {print}
+          ' CHANGELOG.md > notes.md
+          cat >> notes.md <<'EOF'
+
+          ---
+          **Wgranie (LilyGO):** `flowis-lilygo-sx1276-*.merged.bin` od adresu `0x0`, albo trzy pliki:
+          `bootloader` → `0x1000`, `partitions` → `0x8000`, `app` → `0x10000` (115200 bodów).
+          OTA: plik `app`. Szczegóły: PORTING-LILYGO.md.
+          EOF
+          cat notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ needs.version.outputs.label }}
+          body_path: notes.md
+          files: dist/*

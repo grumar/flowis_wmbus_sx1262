@@ -22,6 +22,83 @@
 // AES-128 block cipher from the "Crypto" library (CBC done manually).
 #include <AES.h>
 
+// Both profiles are 100 kbps 2-FSK with ~50 kHz deviation.
+#define WMBUS_BITRATE   100.0
+#define WMBUS_DEV       50.0    // frequency deviation (kHz) — tune if needed
+
+// FLOWIS+ proprietary profile. rtl_433 users receive it with -f 868M; issue
+// #2317 measured "a very strong, stable signal on 868.01 MHz".
+#define FLOWIS_FREQ     868.00
+#define FLOWIS_RX_LEN   64      // L byte + payload + CRC fit easily (L is ~0x12..0x14)
+
+#if WMBUS_RADIO_SX1276
+// ---------------------------------------------------------------------------
+//  LilyGO TTGO LoRa32 V2.1 (T3 v1.6 / v1.6.1) — on-board SX1276.
+//  Source: arduino-esp32 variants/ttgo-lora32-v21new/pins_arduino.h
+//  (LORA_CS 18, LORA_RST 23, LORA_IRQ 26, LORA_D1 33, LORA_D2 32, SPI 5/19/27).
+//  No TCXO, no RF-switch GPIO (the board's switch is driven by the chip).
+// ---------------------------------------------------------------------------
+#define SX_NSS    18
+#define SX_DIO0   26   // PayloadReady
+#define SX_RST    23
+#define SX_DIO1   33
+#define SX_DIO2   32   // SyncAddress — used to sample RSSI while the frame is on air
+#define SX_SCK     5
+#define SX_MISO   19
+#define SX_MOSI   27
+
+// SX127x RxBw is the SINGLE-SIDE channel filter bandwidth (valid 2.6..250 kHz),
+// unlike the SX126x double-side value. 166.7 kHz SSB ~ 333 kHz DSB, i.e. the
+// same window as the SX1262 profile (312 kHz): 100 kbps + 2x50 kHz deviation
+// (Carson ~200 kHz) plus +-20 ppm of crystal offset on both ends. If frames
+// come with errors, try 125.0 (narrower, less noise) or 250.0 (wider).
+#define FLOWIS_RXBW     166.7
+
+// The SX127x FSK FIFO is 64 bytes and RadioLib's fixed-length mode does not
+// refill it, so FLOWIS_RX_LEN must stay <= 64.
+#if FLOWIS_RX_LEN > 64
+#error "SX1276: FLOWIS_RX_LEN must be <= 64 (FSK FIFO size)"
+#endif
+
+// FSK has no latched packet RSSI on the SX127x, and after a 64-byte capture
+// the channel is quiet again (a type-1 frame is 21 bytes). So DIO2 is mapped
+// to SyncAddress and a tiny high-priority task reads RegRssiValue the moment
+// the sync word matches, while the meter is still transmitting.
+struct SX1276Rx : public SX1276 {
+  using SX1276::SX1276;
+  // Manual image calibration (datasheet 2.1.3.8): the automatic one at POR
+  // runs at 434 MHz. Must be done in FSK standby; ImageCalStart self-clears,
+  // so write it raw instead of SPIsetRegValue (which verifies the write).
+  void imageCalibrate() {
+    uint8_t v = (uint8_t)getMod()->SPIreadRegister(RADIOLIB_SX127X_REG_IMAGE_CAL);
+    getMod()->SPIwriteRegister(RADIOLIB_SX127X_REG_IMAGE_CAL, v | RADIOLIB_SX127X_IMAGE_CAL_START);
+    uint32_t t0 = millis();
+    while ((getMod()->SPIreadRegister(RADIOLIB_SX127X_REG_IMAGE_CAL) & 0x20) && millis() - t0 < 50) delay(1);
+  }
+};
+static SX1276Rx radio = new Module(SX_NSS, SX_DIO0, SX_RST, SX_DIO1);
+
+static TaskHandle_t rssiTask = nullptr;
+static volatile float syncRssi = 0;
+static volatile bool syncRssiValid = false;
+
+IRAM_ATTR static void onSyncIsr() {
+  BaseType_t woken = pdFALSE;
+  if (rssiTask) vTaskNotifyGiveFromISR(rssiTask, &woken);
+  if (woken) { portYIELD_FROM_ISR(); }
+}
+
+// RadioLib wraps every register access in SPI.beginTransaction(), which takes
+// the bus mutex on ESP32, so this read cannot interleave with the main loop's.
+static void rssiTaskFn(void *) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    syncRssi = radio.getRSSI(false, true);   // RegRssiValue, don't touch the mode
+    syncRssiValid = true;
+  }
+}
+
+#else
 // ---------------------------------------------------------------------------
 //  Wio-SX1262 for XIAO ESP32-S3 — pin map (B2B connector).
 //  Source: RadioBoards/SeeedStudio/XIAO_ESP32S3.h + RadioLib discussion #1361.
@@ -39,20 +116,13 @@
                        // antenna_sw = 38 high at init.
 #define SX_TCXO_V  1.8 // Wio-SX1262 TCXO on DIO3 (Meshtastic: 1.8 V)
 
-// Both profiles are 100 kbps 2-FSK with ~50 kHz deviation.
-#define WMBUS_BITRATE   100.0
-#define WMBUS_DEV       50.0    // frequency deviation (kHz) — tune if needed
-
 // wM-Bus T1/C1 profile.
 #define WMBUS_FREQ      868.95
 #define WMBUS_RXBW      234.3   // RX bandwidth (kHz), nearest valid SX126x value
 
-// FLOWIS+ proprietary profile. rtl_433 users receive it with -f 868M; issue
-// #2317 measured "a very strong, stable signal on 868.01 MHz". 312 kHz RX BW
-// matches the 325 kHz a forum user ran on a CC1101 and tolerates the offset.
-#define FLOWIS_FREQ     868.00
+// 312 kHz RX BW (SX126x: double-side) matches the 325 kHz a forum user ran on
+// a CC1101 and tolerates the frequency offset.
 #define FLOWIS_RXBW     312.0
-#define FLOWIS_RX_LEN   64      // L byte + payload + CRC fit easily (L is ~0x12)
 // Fixed coded bytes captured per telegram. 255 = SX126x hardware maximum and
 // the same value the SzczepanLeon esphome driver uses (payload length 0xFF).
 // 255 coded bytes -> 170 decoded -> supports telegrams up to L ~ 150 (typical
@@ -67,6 +137,8 @@ struct SX1262Rx : public SX1262 {
   float rssiSync() { return -(float)((getPacketStatus() >> 8) & 0xFF) / 2.0f; }
 };
 static SX1262Rx radio = new Module(SX_NSS, SX_DIO1, SX_RST, SX_BUSY);
+#endif  // WMBUS_RADIO_SX1276
+
 static volatile bool rxFlag = false;
 static bool radioOk = false;
 static uint8_t profile = RADIO_FLOWIS;
@@ -312,18 +384,53 @@ bool wmbusDecode(const WmbusPacket &pkt, const uint8_t key[16], bool keySet,
   memset(&out, 0, sizeof(out));
 
   if (pkt.mode == WMBUS_MODE_FLOWIS) {
-    // rtl_433 flowis.c (b[0] = L): only message type 1 carries the reading.
-    // Volume = 24-bit little-endian litres at b[11..13]; b[14] backflow,
-    // b[15] alarm. Not encrypted, so no key is needed.
+    // rtl_433 flowis.c (b[0] = L, payload b[1..L], CRC after it). Not
+    // encrypted, so no key is needed. Minimum L per type as in rtl_433:
+    // 15 for type 1 (so b[14]/b[15] are payload, not CRC), 19 for type 2.
     const uint8_t *b = pkt.telegram;
-    if (pkt.len < 16 || b[1] != 1) return false;
+    if (pkt.len < 3) return false;
+    int L = b[0];
+    if (pkt.len < L + 3) return false;
     out.ci = b[1];
-    out.totalM3 = (b[11] | (b[12] << 8) | ((uint32_t)b[13] << 16)) / 1000.0;
-    out.hasVolume = true;
-    out.status = b[15];
-    return true;
+
+    if (b[1] == 1) {
+      if (L < 15) return false;
+      // Volume = 24-bit little-endian litres at b[11..13].
+      out.totalM3 = (b[11] | (b[12] << 8) | ((uint32_t)b[13] << 16)) / 1000.0;
+      out.hasVolume = true;
+      out.status = b[15];
+      out.hasStatus = true;
+      out.backflow = b[14];
+      out.hasBackflow = true;
+      // Meter clock, bit-packed (rtl_433): b[7..10].
+      int year = b[10] >> 2;
+      int mon  = (b[9] >> 6) | ((b[10] & 3) << 2);
+      int day  = (b[9] & 0x3E) >> 1;
+      int hour = (b[8] >> 4) | ((b[9] & 1) << 4);
+      int min  = ((b[8] & 0x0F) << 2) | ((b[7] & 0xC0) >> 6);
+      int sec  = b[7] & 0x3F;
+      if (mon >= 1 && mon <= 12 && day >= 1 && day <= 31 && hour < 24 && min < 60 && sec < 60) {
+        snprintf(out.deviceTime, sizeof(out.deviceTime), "%04d-%02d-%02dT%02d:%02d:%02d",
+                 2000 + year, mon, day, hour, min, sec);
+        out.hasDeviceTime = true;
+      }
+      return true;
+    }
+
+    if (b[1] == 2) {
+      if (L < 19) return false;
+      // Seven little-endian uint16 litres at b[6], b[8] .. b[18] (PR #3785).
+      for (int m = 0; m < FLOWIS_MONTHS; m++) {
+        int o = 6 + 2 * m;
+        out.monthlyM3[m] = (b[o] | (b[o + 1] << 8)) / 1000.0;
+      }
+      out.hasMonthly = true;
+      return true;
+    }
+    return false;   // unknown message type
   }
 
+  out.hasStatus = true;   // wM-Bus: published as before (0 without a TPL header)
   const uint8_t *f = pkt.telegram;
   int len = pkt.len;
   if (len < 11) return false;
@@ -393,7 +500,7 @@ bool wmbusDecode(const WmbusPacket &pkt, const uint8_t key[16], bool keySet,
 }
 
 // ===========================================================================
-//  SX1262 radio
+//  Radio
 // ===========================================================================
 
 bool wmbusChipPresent() { return radioOk; }
@@ -403,6 +510,76 @@ const char *wmbusProfileName(uint8_t p) {
 }
 
 uint8_t wmbusProfile() { return profile; }
+
+#if WMBUS_RADIO_SX1276
+// ---------------------------------------------------------------------------
+//  SX1276 (LilyGO LoRa32 V2.1): FLOWIS+ only.
+// ---------------------------------------------------------------------------
+
+// Re-arm RX with PayloadReady on DIO0 and SyncAddress on DIO2. Passing the
+// sync IRQ here (instead of a raw setDIOMapping) matters: startReceive()
+// rewrites the DIO mapping on every call.
+static int startRx() {
+  rxFlag = false;
+  syncRssiValid = false;
+  RadioLibIrqFlags_t irq = (1UL << RADIOLIB_IRQ_RX_DONE) | (1UL << RADIOLIB_IRQ_SYNC_WORD_VALID);
+  return radio.startReceive(0, irq, irq, 0);
+}
+
+static int applyProfile(uint8_t) {
+  static uint8_t syncFlowis[] = {0xD3, 0x91, 0xD3, 0x91};
+  int st;
+  radio.standby();
+  rxFlag = false;
+  if ((st = radio.setFrequency(FLOWIS_FREQ)) != RADIOLIB_ERR_NONE) return st;
+  radio.imageCalibrate();                    // standby, FSK, new frequency
+  if ((st = radio.setRxBandwidth(FLOWIS_RXBW)) != RADIOLIB_ERR_NONE) return st;
+  if ((st = radio.setAFCBandwidth(FLOWIS_RXBW)) != RADIOLIB_ERR_NONE) return st;
+  if ((st = radio.setSyncWord(syncFlowis, 4)) != RADIOLIB_ERR_NONE) return st;
+  if ((st = radio.fixedPacketLengthMode(FLOWIS_RX_LEN)) != RADIOLIB_ERR_NONE) return st;
+  profile = RADIO_FLOWIS;
+  return startRx();
+}
+
+bool wmbusSetProfile(uint8_t p) {
+  int st = applyProfile(p);
+  if (st != RADIOLIB_ERR_NONE) Serial.printf("SX1276 profile %u failed: %d\n", p, st);
+  return st == RADIOLIB_ERR_NONE;
+}
+
+bool wmbusBegin(uint8_t p) {
+  SPI.begin(SX_SCK, SX_MISO, SX_MOSI, SX_NSS);
+
+  // beginFSK(freq, bitRate, freqDev, rxBw, power, preambleLen, enableOOK)
+  int st = radio.beginFSK(FLOWIS_FREQ, WMBUS_BITRATE, WMBUS_DEV, FLOWIS_RXBW, 10, 16, false);
+  if (st != RADIOLIB_ERR_NONE) {
+    Serial.printf("SX1276 beginFSK failed: %d\n", st);
+    radioOk = false;
+    return false;
+  }
+
+  radio.setCRC(false);                        // CRCs are checked in software
+  radio.setEncoding(RADIOLIB_ENCODING_NRZ);   // also: no whitening
+  radio.setDataShaping(RADIOLIB_SHAPING_NONE);
+  radio.setPacketReceivedAction(onRxIsr);     // DIO0 = PayloadReady
+
+  if (!rssiTask)
+    xTaskCreatePinnedToCore(rssiTaskFn, "sx_rssi", 2048, nullptr, configMAX_PRIORITIES - 2,
+                            &rssiTask, ARDUINO_RUNNING_CORE);
+  pinMode(SX_DIO2, INPUT);
+  detachInterrupt(digitalPinToInterrupt(SX_DIO2));
+  attachInterrupt(digitalPinToInterrupt(SX_DIO2), onSyncIsr, RISING);
+
+  if (p != RADIO_FLOWIS) Serial.println(F("SX1276: wM-Bus niedostępny, używam FLOWIS+"));
+  radioOk = wmbusSetProfile(RADIO_FLOWIS);
+  if (radioOk) Serial.printf("SX1276 ready: %s\n", wmbusProfileName(profile));
+  return radioOk;
+}
+
+#else
+// ---------------------------------------------------------------------------
+//  SX1262 (XIAO ESP32-S3 + Wio-SX1262): FLOWIS+ and wM-Bus.
+// ---------------------------------------------------------------------------
 
 // (Re)configure what differs between the profiles; both share bitrate,
 // deviation, NRZ, no whitening, no hardware CRC and fixed-length capture.
@@ -461,6 +638,7 @@ bool wmbusBegin(uint8_t p) {
   if (radioOk) Serial.printf("SX1262 ready: %s\n", wmbusProfileName(profile));
   return radioOk;
 }
+#endif  // WMBUS_RADIO_SX1276
 
 static void fillHeader(WmbusPacket &pkt) {
   if (pkt.len >= 4)  { pkt.mfct[0] = pkt.telegram[2]; pkt.mfct[1] = pkt.telegram[3]; }
@@ -473,7 +651,7 @@ static void fillHeader(WmbusPacket &pkt) {
 // always frame format A; C1 is uncoded and announces its format with the two
 // marker bytes 0x54 0xCD (A) / 0x54 0x3D (B) that follow the shared sync word.
 // Both modes share the same radio settings, so one receiver handles both.
-static WmbusPollResult wmbusClassify(const uint8_t *coded, int codedLen,
+[[maybe_unused]] static WmbusPollResult wmbusClassify(const uint8_t *coded, int codedLen,
                                      uint8_t *decoded, WmbusPacket &pkt) {
   const uint8_t *frame;
   int frameLen;
@@ -546,6 +724,20 @@ WmbusPollResult wmbusPoll(WmbusPacket &pkt) {
   static uint8_t coded[WMBUS_MAX_FRAME * 2];
   static uint8_t decoded[WMBUS_MAX_FRAME];
 
+#if WMBUS_RADIO_SX1276
+  int rxLen = radio.getPacketLength();
+  if (rxLen <= 0 || rxLen > FLOWIS_RX_LEN) rxLen = FLOWIS_RX_LEN;
+  int st = radio.readData(coded, rxLen);
+  // RSSI sampled at sync-word match; fall back to the current channel level.
+  float rssi = syncRssiValid ? (float)syncRssi : radio.getRSSI(false, true);
+  pkt.rssiDbm = (int)lround(rssi);
+  if (startRx() != RADIOLIB_ERR_NONE) radioOk = false;
+
+  if (st != RADIOLIB_ERR_NONE && st != RADIOLIB_ERR_CRC_MISMATCH) return WMBUS_ERR;
+  if (rxLen < 3) return WMBUS_ERR;
+  (void)decoded;
+  return flowisClassify(coded, rxLen, pkt);
+#else
   int rxLen = radio.getPacketLength();
   if (rxLen <= 0 || rxLen > (int)sizeof(coded))
     rxLen = (profile == RADIO_FLOWIS) ? FLOWIS_RX_LEN : WMBUS_RX_LEN;
@@ -561,4 +753,5 @@ WmbusPollResult wmbusPoll(WmbusPacket &pkt) {
 
   return profile == RADIO_FLOWIS ? flowisClassify(coded, rxLen, pkt)
                                  : wmbusClassify(coded, rxLen, decoded, pkt);
+#endif
 }

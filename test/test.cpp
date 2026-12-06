@@ -94,6 +94,8 @@ static WmbusPollResult feed(const Bytes &capture, size_t total, WmbusPacket &pkt
   return wmbusPoll(pkt);
 }
 
+#include "flowis_extra_tests.h"
+
 static std::string hexs(const uint8_t *b, int n) {
   std::string s;
   char t[3];
@@ -168,7 +170,8 @@ int main() {
     }
     if (c.good && c.m3 < 0) {
       WmbusValues v;
-      check(!wmbusDecode(pkt, (const uint8_t *)"0123456789abcdef", false, v), std::string(c.name) + ": no reading (type 2)");
+      bool d = wmbusDecode(pkt, (const uint8_t *)"0123456789abcdef", false, v);
+      check(d && v.hasMonthly && !v.hasVolume && !v.hasStatus, std::string(c.name) + ": monthly only (type 2)");
     }
   }
   {
@@ -179,6 +182,10 @@ int main() {
     WmbusValues v;
     wmbusDecode(pkt, (const uint8_t *)"0123456789abcdef", false, v);
     check(v.status == 0x45, "FLOWIS alarm byte b[15] -> status");
+    check(v.hasBackflow && v.backflow == 0 && v.hasStatus, "FLOWIS type 1: backflow b[14] decoded");
+    check(v.hasDeviceTime && strcmp(v.deviceTime, "2023-01-16T07:19:03") == 0,
+          "FLOWIS type 1: meter clock (rtl_433 bit packing)", v.deviceTime);
+    flowisExtraTests(feed);
     check(pkt.rssiDbm == -60, "RSSI taken at sync (RssiSync), not averaged over the capture",
           std::to_string(pkt.rssiDbm));
     r = feed(hex("40"), 64, pkt);  // L = 64 cannot fit a 64-byte capture
