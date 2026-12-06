@@ -36,6 +36,8 @@ Proces wydania: [RELEASING.md](RELEASING.md).
 
 ## [1.0.0] - 2026-11-30
 
+Bez osobnego tagu; stan = commit `76e5ff3` (pierwsza wersja wgrana na płytkę).
+
 Pierwsza wersja forka na bazie upstream `filipsworks/flowis_wmbus_sx1262` @ `1981d44`.
 
 ### Dodane
@@ -54,5 +56,5 @@ Pierwsza wersja forka na bazie upstream `filipsworks/flowis_wmbus_sx1262` @ `198
 - Nazwa, hostname i portal zależne od radia: `flowis-sx1276` na LilyGO.
 
 [Unreleased]: https://github.com/grumar/flowis_wmbus_sx1262/compare/v1.1.0...HEAD
-[1.1.0]: https://github.com/grumar/flowis_wmbus_sx1262/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/grumar/flowis_wmbus_sx1262/compare/1981d44...v1.0.0
+[1.1.0]: https://github.com/grumar/flowis_wmbus_sx1262/compare/76e5ff3...v1.1.0
+[1.0.0]: https://github.com/grumar/flowis_wmbus_sx1262/compare/1981d44...76e5ff3
